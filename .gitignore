@@ -44,3 +44,10 @@ yarn-error.log*
 next-env.d.ts
 
 /src/generated/prisma
+
+# duplicate clone, AI assistant skill files
+/lead-qualification/
+.agents/
+.claude/
+.windsurf/
+skills-lock.json
