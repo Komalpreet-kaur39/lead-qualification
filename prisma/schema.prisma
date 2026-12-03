@@ -1,0 +1,128 @@
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+model Campaign {
+  id            String  @id @default(cuid())
+  name          String
+  icpText       String  @db.Text
+  companyPrompt String? @db.Text
+  titlePrompt   String? @db.Text
+  status        String  @default("created")
+  currentStage  String  @default("clean")
+
+  // Preprocessing statistics
+  importedCount       Int   @default(0)
+  blankEmailCount     Int   @default(0)
+  invalidEmailCount   Int   @default(0)
+  duplicateEmailCount Int   @default(0)
+  parseErrorCount     Int   @default(0)
+  parseErrors         Json?
+  remainingLeads      Int   @default(0)
+
+  // Processing progress & qualification statistics
+  companiesScoredCount    Int     @default(0)
+  titlesScoredCount       Int     @default(0)
+  postFitCheckedCount     Int     @default(0)
+  companyFitCount         Int     @default(0)
+  companyNoFitCount       Int     @default(0)
+  titleFitCount           Int     @default(0)
+  titleNoFitCount         Int     @default(0)
+  personalEmailDropCount  Int     @default(0)
+  domainMismatchDropCount Int     @default(0)
+  finalQualifiedCount     Int     @default(0)
+  lastError               String? @db.Text
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  leads Lead[]
+
+  @@index([createdAt])
+}
+
+model Lead {
+  id         String @id @default(cuid())
+  campaignId String
+
+  // Person information
+  firstName        String?
+  lastName         String?
+  fullName         String?
+  cleanedFirstName String?
+  cleanedLastName  String?
+  cleanedFullName  String?
+  jobTitle         String?
+  seniority        String?
+  department       String?
+  email            String
+
+  // Company information
+  companyName         String?
+  cleanedCompanyName  String?
+  companyDomain       String?
+  employeeCount       Int?
+  companySize         String?
+  industry            String?
+  companyIndustryTags String? @db.Text
+  companyProducts     String? @db.Text
+  companyDescription  String? @db.Text
+  companyWebsite      String?
+  country             String?
+  state               String?
+  city                String?
+
+  // Preserve all original CSV columns
+  rawData Json
+
+  preprocessingStatus String @default("valid")
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  campaign      Campaign             @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  qualification QualificationResult?
+
+  @@unique([campaignId, email])
+  @@index([campaignId])
+  @@index([email])
+}
+
+model QualificationResult {
+  id     String @id @default(cuid())
+  leadId String @unique
+
+  // AI fit results
+  companyFitStatus String?
+  companyFitReason String? @db.Text
+
+  titleFitStatus String?
+  titleFitReason String? @db.Text
+
+  // Post-fit validation
+  personalEmailCheck Boolean?
+  domainMatchCheck   Boolean?
+  nameCheck          Boolean?
+  companyNameCheck   Boolean?
+
+  // Store detailed check results and AI responses
+  postFitDetails Json?
+  aiResponse     Json?
+
+  finalQualified  Boolean @default(false)
+  rejectionReason String? @db.Text
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  lead Lead @relation(fields: [leadId], references: [id], onDelete: Cascade)
+
+  @@index([finalQualified])
+  @@index([companyFitStatus])
+  @@index([titleFitStatus])
+}
