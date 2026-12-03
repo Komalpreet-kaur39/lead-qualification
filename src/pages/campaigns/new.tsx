@@ -14,8 +14,58 @@ import {
   Loader2,
 } from "lucide-react";
 import Link from "next/link";
+import Papa from "papaparse";
 import Sidebar from "@/components/sidebar";
 import Header from "@/components/header";
+
+type CsvRow = Record<string, string>;
+
+interface ParseErrorInfo {
+  row: number | null;
+  code: string;
+  message: string;
+}
+
+// Keep each request well under the ~4.5 MB serverless body limit.
+const MAX_CHUNK_BYTES = 2 * 1024 * 1024;
+const MAX_CHUNK_ROWS = 1500;
+const MAX_PDF_BYTES = 4 * 1024 * 1024;
+const MAX_REPORTED_PARSE_ERRORS = 100;
+
+const encoder = new TextEncoder();
+
+/** A 4xx response: retrying will not help. */
+class ClientRequestError extends Error {}
+
+/** POST JSON, retrying network failures and 5xx responses with backoff. */
+async function postJson<T>(url: string, body: unknown, attempts = 3): Promise<T> {
+  let lastError: Error = new Error("Request failed.");
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    try {
+      const response = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (response.ok) return data as T;
+      const message = data.message || `Request failed (${response.status}).`;
+      if (response.status < 500) throw new ClientRequestError(message);
+      lastError = new Error(message);
+    } catch (error) {
+      if (error instanceof ClientRequestError) throw error;
+      lastError = error instanceof Error ? error : lastError; // network error
+    }
+    if (attempt < attempts) {
+      await new Promise((r) => setTimeout(r, 1000 * attempt));
+    }
+  }
+  throw lastError;
+}
+
+function isNonEmptyRow(row: CsvRow): boolean {
+  return Object.values(row).some((v) => (v ?? "").toString().trim() !== "");
+}
 
 export default function NewCampaign() {
   const router = useRouter();
@@ -75,35 +125,135 @@ export default function NewCampaign() {
       return;
     }
 
+    if (icpFile.size > MAX_PDF_BYTES) {
+      setUploadError("The ICP PDF is too large (max 4 MB).");
+      return;
+    }
+
+    let campaignId: string | null = null;
+
     try {
       setLoading(true);
       setUploadError(null);
-      setStatusMessage(
-        "Uploading files, cleaning leads, and generating ICP qualification prompts..."
-      );
+      setStatusMessage("Reading ICP and creating campaign...");
 
+      // 1. Create the campaign with the ICP (small request).
       const formData = new FormData();
       formData.append("campaignName", campaignName.trim());
-      formData.append("csv", csvFile);
       formData.append("pdf", icpFile);
-
-      const response = await fetch("/api/upload", {
+      const createRes = await fetch("/api/campaigns/create", {
         method: "POST",
         body: formData,
       });
+      const created = await createRes.json().catch(() => ({}));
+      if (!createRes.ok || !created.campaignId) {
+        throw new Error(created.message || "Could not create the campaign.");
+      }
+      const id: string = created.campaignId;
+      campaignId = id;
 
-      const result = await response.json();
+      // 2. Stream-parse the CSV in the browser and upload it in bounded chunks.
+      const totals = { imported: 0, blank: 0, invalid: 0, inserted: 0 };
+      const parseErrors: ParseErrorInfo[] = [];
+      let parseErrorCount = 0;
+      let rowOffset = 0;
 
-      if (!response.ok || !result.campaignId) {
-        throw new Error(result.message || "Upload failed.");
+      const uploadBatch = async (batch: CsvRow[]) => {
+        if (batch.length === 0) return;
+        const result = await postJson<{
+          blankEmailCount: number;
+          invalidEmailCount: number;
+          insertedCount: number;
+        }>(`/api/campaigns/${id}/import-chunk`, { rows: batch });
+        totals.blank += result.blankEmailCount;
+        totals.invalid += result.invalidEmailCount;
+        totals.inserted += result.insertedCount;
+        setStatusMessage(
+          `Importing leads... ${totals.imported.toLocaleString()} rows processed, ${totals.inserted.toLocaleString()} valid leads saved`
+        );
+      };
+
+      const uploadRows = async (rows: CsvRow[]) => {
+        let batch: CsvRow[] = [];
+        let batchBytes = 2;
+        for (const row of rows) {
+          const rowBytes = encoder.encode(JSON.stringify(row)).length + 1;
+          if (
+            batch.length > 0 &&
+            (batchBytes + rowBytes > MAX_CHUNK_BYTES || batch.length >= MAX_CHUNK_ROWS)
+          ) {
+            await uploadBatch(batch);
+            batch = [];
+            batchBytes = 2;
+          }
+          batch.push(row);
+          batchBytes += rowBytes;
+        }
+        await uploadBatch(batch);
+      };
+
+      await new Promise<void>((resolve, reject) => {
+        Papa.parse<CsvRow>(csvFile, {
+          header: true,
+          skipEmptyLines: true,
+          transformHeader: (header) => header.replace(/^﻿/, "").trim(),
+          chunkSize: 1024 * 1024,
+          chunk: (results, parser) => {
+            parser.pause();
+            const rows = results.data.filter(isNonEmptyRow);
+            for (const err of results.errors) {
+              parseErrorCount++;
+              if (parseErrors.length < MAX_REPORTED_PARSE_ERRORS) {
+                parseErrors.push({
+                  row: typeof err.row === "number" ? rowOffset + err.row + 1 : null,
+                  code: err.code,
+                  message: err.message,
+                });
+              }
+            }
+            rowOffset += results.data.length;
+            totals.imported += rows.length;
+            uploadRows(rows)
+              .then(() => parser.resume())
+              .catch((error) => {
+                parser.abort();
+                reject(error);
+              });
+          },
+          complete: () => resolve(),
+          error: (error) => reject(new Error(`Could not read the CSV: ${error.message}`)),
+        });
+      });
+
+      if (totals.imported === 0) {
+        throw new ClientRequestError("The CSV file contains no data rows.");
       }
 
-      await router.push(`/campaigns/${result.campaignId}?tab=prompts`);
+      // 3. Finalize: record summary and generate prompts.
+      setStatusMessage("Finalizing import and generating ICP qualification prompts...");
+      await postJson(
+        `/api/campaigns/${id}/import-complete`,
+        {
+          importedCount: totals.imported,
+          blankEmailCount: totals.blank,
+          invalidEmailCount: totals.invalid,
+          parseErrorCount,
+          parseErrors,
+        },
+        1
+      );
+
+      campaignId = null; // success: do not clean up
+      await router.push(`/campaigns/${id}?tab=prompts`);
     } catch (error) {
       setUploadError(
         error instanceof Error ? error.message : "Something went wrong."
       );
       setStatusMessage(null);
+      // Best-effort cleanup of a partially imported campaign.
+      if (campaignId) {
+        fetch(`/api/campaigns/${campaignId}`, { method: "DELETE" }).catch(() => {});
+      }
     } finally {
       setLoading(false);
     }

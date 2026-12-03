@@ -96,8 +96,10 @@ Generate TWO detailed, actionable qualification prompts for an AI lead qualifica
 - Evaluate whether a company matches the ICP.
 - Consider industry, business model, company description, products/services, employee count/headcount, and location when relevant.
 - Identify positive, negative, and disqualifying fit signals from the ICP.
-- Clearly distinguish general target industries/best-fit segments from segments with specific firmographic requirements.
-- Do not apply requirements to every segment if the ICP specifies them only for one segment.
+- If the ICP contains a detailed "Segment" section (description, industry, niche, sub-niche, headcount, target location), this lead list is for THAT segment. The company must match that segment's description/niche, headcount AND target location. The organization-level "Best-Fit Segments" list is background context only; a company that fits a different best-fit segment but not the detailed segment is "no_fit".
+- Headcount: compare against the company's employee range bucket (e.g. "51-200") first; adjacent ICP buckets that together cover the range (e.g. "51-100, 101-200") count as a match. Use the raw headcount number only when the range is missing.
+- Location: evaluate the company's headquarters country/region against the target location (e.g. "North America" includes the United States, Canada and Mexico; "Europe" includes the UK).
+- Generic IT services, software resellers, MSPs or manufacturers that merely list "consulting" among many tags are not consulting firms unless consulting/advisory is their core offering.
 - Do not invent criteria that are not supported by the ICP.
 - Instruct the evaluator to output a clear "fit" or "no_fit" decision with a concise reason.
 
@@ -105,6 +107,8 @@ Generate TWO detailed, actionable qualification prompts for an AI lead qualifica
 - Evaluate whether a person's job title matches the target decision-makers (primary and secondary buyer titles) defined in the ICP.
 - Consider equivalent job titles and seniority/department context.
 - Do not qualify a title just because it sounds senior if the role/function is unrelated to the target buyers.
+- List the exact primary and secondary buyer titles from the ICP, then give concrete equivalents (e.g. "CMO", "Fractional CMO", "Founder & CMO" for Chief Marketing Officer; "Regional/National/Inside Sales Manager" for Sales Manager; "Senior Director of Sales" for Director of Sales).
+- Mark as no_fit: roles in a different function despite similar words (e.g. "Director of Sales Engineering", "Pre-Sales Manager", "Bench Sales/Recruitment Manager"), external advisors who are not employees (e.g. "CMO Advisor"), and retired or former roles.
 - Instruct the evaluator to output a clear "fit" or "no_fit" decision with a concise reason.
 
 Return valid JSON with keys "companyPrompt" and "titlePrompt".

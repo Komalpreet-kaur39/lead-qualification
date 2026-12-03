@@ -17,10 +17,11 @@ A full-stack TypeScript / Next.js application for qualifying B2B prospect lists 
 
 The application implements the full 9-step lead qualification pipeline:
 
-1. **Campaign Creation & Import (`/campaigns/new`, `POST /api/upload`)**
-   - Accepts a campaign name, a leads CSV file, and an ICP PDF document.
-   - Extracts text from the ICP PDF and parses the CSV while recording any malformed CSV row errors without halting the import.
-2. **Preprocessing (`src/lib/preprocess_leads.ts`, `src/lib/email_validator.ts`)**
+1. **Campaign Creation & Import (`/campaigns/new`)** — a three-step chunked import:
+   - `POST /api/campaigns/create` — creates the campaign and extracts text from the ICP PDF.
+   - `POST /api/campaigns/[id]/import-chunk` — the browser stream-parses the CSV (`papaparse`) and uploads rows in ~2 MB batches. Each batch is validated and inserted server-side. Malformed CSV rows are recorded without halting the import.
+   - `POST /api/campaigns/[id]/import-complete` — records the preprocessing summary and auto-generates the ICP prompts.
+2. **Preprocessing (`src/lib/lead_import.ts`, `src/lib/email_validator.ts`)**
    - Drops rows with **blank emails**.
    - Drops rows with **malformed emails** (invalid syntax/TLD).
    - Drops **duplicate emails** (case-insensitive, trimmed).
@@ -44,7 +45,7 @@ The application implements the full 9-step lead qualification pipeline:
 
 The application is designed to process CSVs with thousands to tens of thousands of leads reliably, including on serverless platforms like Vercel:
 
-1. **Chunked Database Ingestion:** Valid leads are inserted into PostgreSQL using `prisma.lead.createMany` in chunks of 1,000 rows rather than single nested transactions, avoiding parameter limits and memory spikes.
+1. **Chunked, Streaming Ingestion:** The CSV is never uploaded as one file. The browser stream-parses it 1 MB at a time and sends rows in batches capped at ~2 MB / 1,500 rows, keeping every request well under serverless body limits (Vercel: 4.5 MB) and keeping memory flat regardless of file size. Each batch is inserted with `prisma.lead.createMany({ skipDuplicates: true })`; the unique `(campaignId, email)` index makes duplicate detection global across batches and makes retries idempotent (failed batches are retried with backoff without double-counting).
 2. **Company & Title Deduplication + LLM Batching:**
    - Within a campaign, leads sharing the same company profile are deduplicated and scored once per unique company (in batches of 15 unique companies across up to 3 concurrent LLM calls), and cached across batches via PostgreSQL.
    - Identical `(title, seniority, department)` combinations are similarly deduplicated and scored in batches of 25 unique titles, then persisted via grouped `updateMany` queries.
